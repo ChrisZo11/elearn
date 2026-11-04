@@ -11,6 +11,8 @@ temuan yang nggak kelihatan dari luar.
 9 file Python · ~1600 baris · 7 MCP tool · 0 dependency berbayar
 ```
 
+Riwayat perubahan ada di [CHANGELOG.md](CHANGELOG.md).
+
 ---
 
 ## Kenapa ini ada
