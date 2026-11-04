@@ -1,0 +1,10 @@
+.env
+.token.json
+.session.json
+elearn.db
+download/
+STATUS.md
+__pycache__/
+*.pyc
+.venv/
+venv/
