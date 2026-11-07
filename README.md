@@ -85,6 +85,7 @@ tanpa login atau menghubungi LMS.
 | `search_materials(query, limit=10)` | Cari materi yang sudah di-index secara lokal. |
 | `get_deadlines(days=30)` | Event kalender dan deadline mendatang. |
 | `get_assignments(course_id)` | Nama tugas, due date, dan status submit per mata kuliah. |
+| `get_pending_assignments(course_id=None)` | Daftar tugas yang belum dikumpulkan (pending). |
 | `sync_course(course_id, limit=20, force=False)` | Download dan index materi satu mata kuliah. |
 
 Alur baca: `list_courses` → `list_materials` → `fetch_material`. Jalankan
@@ -125,6 +126,8 @@ python cli.py get 24543 --type folder
 # Aktivitas
 python cli.py deadlines --days 7
 python cli.py assignments 1198
+python cli.py todo              # semua tugas yang belum dikumpulkan
+python cli.py todo 1198         # tugas belum dikumpulkan untuk matkul tertentu
 python cli.py forums 1198
 ```
 

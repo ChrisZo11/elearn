@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Perintah `cli.py todo` dan tool MCP `get_pending_assignments` untuk memfilter tugas yang belum dikumpulkan.
 - `read_material` untuk membaca Markdown panjang secara bertahap.
 - Opsi `force` pada `sync_course` untuk refresh manual.
 - Tes regresi offline dengan `unittest`, tanpa dependency tambahan.

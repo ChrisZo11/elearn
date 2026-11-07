@@ -32,6 +32,7 @@ from mcp.server.mcpserver import MCPServer
 import db
 from activity import get_assignments as _get_assignments
 from activity import get_deadlines as _get_deadlines
+from activity import get_pending_assignments as _get_pending_assignments
 from client import get_client
 from courses import get_contents, list_courses as _list_courses
 from download import download_course, download_module
@@ -201,6 +202,14 @@ def get_deadlines(days: int = 30) -> list[dict]:
 def get_assignments(course_id: int) -> list[dict]:
     """Daftar tugas satu matkul: nama, due date, dan status submit."""
     return _get_assignments(client(), course_id)
+
+
+@server.tool(structured_output=False)
+@safe_tool
+def get_pending_assignments(course_id: int | None = None) -> list[dict]:
+    """Daftar tugas yang belum dikumpulkan (pending): nama, due date, dan matkul."""
+    return _get_pending_assignments(client(), course_id)
+
 
 
 @server.tool(structured_output=False)

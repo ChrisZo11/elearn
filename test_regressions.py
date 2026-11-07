@@ -10,6 +10,7 @@ import requests
 import db
 import download
 import login
+import activity
 import mcp_server as mcp
 
 
@@ -181,6 +182,47 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(result['status'], 'error')
             self.assertEqual(db.search(connection, 'old'), [])
         self.assertIn('error', mcp.read_material(1, path.name))
+
+    def test_pending_assignments_filters_submitted(self):
+        client = Mock()
+        sample_assignments = [
+            {"id": 1, "name": "Tugas 1", "due": "Tomorrow", "status": "Submitted for grading"},
+            {"id": 2, "name": "Tugas 2", "due": "Next Week", "status": "No submission"},
+            {"id": 3, "name": "Tugas 3", "due": "In 3 Days", "status": "Diserahkan untuk dinilai"},
+            {"id": 4, "name": "Tugas 4", "due": "Friday", "status": "Belum ada penyerahan"},
+        ]
+        with patch.object(activity, 'get_assignments', return_value=sample_assignments):
+            pending = activity.get_pending_assignments(client, course_id=101)
+            self.assertEqual(len(pending), 2)
+            self.assertEqual([item["name"] for item in pending], ["Tugas 2", "Tugas 4"])
+
+    def test_pending_assignments_all_courses(self):
+        client = Mock()
+        sample_courses = [
+            {"id": 10, "shortname": "MAT101", "name": "Matematika"},
+            {"id": 20, "shortname": "PROG102", "name": "Pemrograman"},
+        ]
+        def fake_get_assignments(c, course_id):
+            if course_id == 10:
+                return [{"id": 1, "name": "PR 1", "due": "Mon", "status": "No submission"}]
+            return [{"id": 2, "name": "Lab 1", "due": "Tue", "status": "Submitted for grading"}]
+
+        with patch("courses.list_courses", return_value=sample_courses), \
+             patch.object(activity, "get_assignments", side_effect=fake_get_assignments):
+            pending = activity.get_pending_assignments(client, course_id=None)
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(pending[0]["name"], "PR 1")
+            self.assertEqual(pending[0]["course_shortname"], "MAT101")
+            self.assertEqual(pending[0]["course_id"], 10)
+
+    def test_mcp_get_pending_assignments(self):
+        sample = [{"id": 1, "name": "Tugas Pending", "due": "Soon", "status": "No submission"}]
+        with patch.object(mcp, "_get_pending_assignments", return_value=sample):
+            res = mcp.get_pending_assignments(101)
+            self.assertEqual(res, sample)
+
+
+
 
 
 if __name__ == '__main__':

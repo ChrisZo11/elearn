@@ -93,6 +93,57 @@ def get_assignments(client, course_id):
     return assignments
 
 
+COMPLETED_STATUS_KEYWORDS = (
+    "submitted",
+    "diserahkan",
+    "dikumpulkan",
+    "graded",
+    "dinilai",
+)
+
+
+def is_assignment_completed(status):
+    """Cek apakah tugas sudah diserahkan / dinilai."""
+    status_lower = (status or "").lower()
+    return any(keyword in status_lower for keyword in COMPLETED_STATUS_KEYWORDS)
+
+
+def get_pending_assignments(client, course_id=None):
+    """Ambil tugas yang belum dikumpulkan (pending).
+
+    Jika course_id diberikan, hanya cek matkul tersebut.
+    Jika None, cek seluruh matkul yang diikuti.
+    """
+    import courses
+
+    if course_id is not None:
+        raw_assignments = get_assignments(client, course_id)
+        return [
+            dict(item, course_id=course_id)
+            for item in raw_assignments
+            if item.get("name") and not is_assignment_completed(item.get("status"))
+        ]
+
+    enrolled = courses.list_courses(client)
+    pending_all = []
+    for course in enrolled:
+        cid = course["id"]
+        cname = course.get("name", "")
+        cshort = course.get("shortname", "")
+        for item in get_assignments(client, cid):
+            if item.get("name") and not is_assignment_completed(item.get("status")):
+                pending_all.append(
+                    dict(
+                        item,
+                        course_id=cid,
+                        course_name=cname,
+                        course_shortname=cshort,
+                    )
+                )
+    return pending_all
+
+
+
 def _forum_discussions(client, forum_id):
     response = client.get(f"/mod/forum/view.php?id={forum_id}")
     soup = BeautifulSoup(response.text, "html.parser")
