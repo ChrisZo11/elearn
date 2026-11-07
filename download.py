@@ -2,7 +2,9 @@
 
 import hashlib
 import html
+import os
 import re
+import tempfile
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -30,17 +32,62 @@ def _filename(response):
     return unquote(response.url.rsplit("/", 1)[-1].split("?")[0])
 
 
+def _bounded(path):
+    path = path.resolve()
+    if not path.is_relative_to(DOWNLOAD_DIR.resolve()):
+        raise ValueError("path harus berada di dalam download/")
+    return path
+
+
+def _atomic_write(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".download-", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def _save(response, target_dir, prefix=""):
-    target_dir.mkdir(parents=True, exist_ok=True)
-    path = target_dir / (prefix + safe_name(_filename(response)))
-    path.write_bytes(response.content)
-    return path, len(response.content)
+    path = _bounded(target_dir / (prefix + safe_name(_filename(response))))
+    content = response.content
+    if path.exists():
+        previous = path.read_bytes()
+        if previous == content:
+            return path, len(content)
+        # Archive before replacement; content hashes make retries reuse the same old copy.
+        history = _bounded(
+            target_dir / ".versions" / hashlib.sha256(path.name.encode()).hexdigest()
+            / (hashlib.sha256(previous).hexdigest() + path.suffix[:20])
+        )
+        if history.exists():
+            if history.read_bytes() != previous:
+                raise ValueError(f"arsip versi tidak cocok: {history}")
+        else:
+            _atomic_write(history, previous)
+    _atomic_write(path, content)
+    return path, len(content)
+
+
+class DownloadError(Exception):
+    """Folder gagal sebagian; lampiran yang berhasil tetap tersedia."""
+
+    def __init__(self, errors, saved):
+        super().__init__("; ".join(str(error) for error in errors))
+        self.saved = saved
 
 
 def download_module(client, module_id, modtype="resource", subdir=""):
     """Download satu modul. Balikin list of (path, ukuran).
 
     resource -> satu file. folder -> semua file di dalamnya.
+    Byte yang sama tidak ditulis ulang; versi lama diarsipkan sebelum diganti.
     Tipe lain ditolak dengan pesan jelas, bukan gagal diam-diam.
     """
     if modtype not in FILE_TYPES:
@@ -51,9 +98,7 @@ def download_module(client, module_id, modtype="resource", subdir=""):
 
     if module_id <= 0:
         raise ValueError("module_id harus positif")
-    target_dir = (DOWNLOAD_DIR / subdir / str(module_id)).resolve()
-    if not target_dir.is_relative_to(DOWNLOAD_DIR.resolve()):
-        raise ValueError("subdir harus berada di dalam download/")
+    target_dir = _bounded(DOWNLOAD_DIR / subdir / str(module_id))
     response = client.get(f"/mod/{modtype}/view.php?id={module_id}")
 
     if modtype == "resource":
@@ -67,20 +112,30 @@ def download_module(client, module_id, modtype="resource", subdir=""):
     links = sorted(set(html.unescape(link) for link in PLUGINFILE.findall(response.text)))
     if not links:
         raise ValueError(f"folder {module_id} nggak punya file.")
-    return [
-        _save(client.get(link), target_dir, hashlib.sha256(link.encode()).hexdigest()[:16] + "-")
-        for link in links
-    ]
+    saved, errors = [], []
+    for link in links:
+        try:
+            attachment = client.get(link)
+            if "text/html" in attachment.headers.get("Content-Type", ""):
+                raise ValueError(f"lampiran folder {module_id} balikin HTML: {link}")
+            saved.append(_save(attachment, target_dir, hashlib.sha256(link.encode()).hexdigest()[:16] + "-"))
+        except Exception as error:
+            errors.append(error)
+    if errors:
+        raise DownloadError(errors, saved)
+    return saved
 
 
 def download_course(
     client, course_id, shortname=None, limit=None, connection=None, force=False, sections=None
 ):
-    """Download semua resource + folder dalam satu matkul.
+    """Periksa materi remote dan simpan resource + folder dalam satu matkul.
 
-    Balikin list dict: {module, saved, error, skipped}.
-    Kalau `connection` dikasih, file yang udah ada di db dan masih ada di disk
-    bakal di-skip (kecuali force=True).
+    Balikin list dict: {module, saved, changed, error, skipped}. `saved` berisi
+    file terkini, `changed` hanya file baru/berubah; `skipped` berarti semuanya
+    terverifikasi sama. `limit` membatasi jumlah modul yang diperiksa remote.
+    `connection` dan `force` dipertahankan untuk kompatibilitas; semua pemanggilan
+    memeriksa byte remote, dan versi lama selalu diamankan.
     Kalau `sections` dikasih, halaman course nggak di-fetch ulang.
     """
     if limit is not None and limit <= 0:
@@ -98,28 +153,33 @@ def download_course(
         for module in section["modules"]:
             if module["type"] not in FILE_TYPES:
                 continue
-            if connection is not None and not force:
-                rows = connection.execute(
-                    "SELECT path FROM files WHERE module_id = ?", (module["id"],)
-                ).fetchall()
-                if rows and all(Path(row["path"]).exists() for row in rows):
-                    results.append(
-                        {"module": module, "saved": [], "error": None, "skipped": True}
-                    )
-                    continue
-
             if limit is not None and attempted >= limit:
                 return results
             attempted += 1
+            # shortcut: fetch full bytes until the LMS exposes a trustworthy content validator.
             subdir = f"{base}/{safe_name(section['name'])}"
+            saved, changed, error = [], [], None
+            before = {}
             try:
+                target_dir = _bounded(DOWNLOAD_DIR / subdir / str(module["id"]))
+                if target_dir.exists():
+                    before = {
+                        path: hashlib.sha256(_bounded(path).read_bytes()).digest()
+                        for path in target_dir.iterdir() if path.is_file()
+                    }
                 saved = download_module(client, module["id"], module["type"], subdir)
-                results.append(
-                    {"module": module, "saved": saved, "error": None, "skipped": False}
-                )
-            except Exception as error:
-                results.append(
-                    {"module": module, "saved": [], "error": error, "skipped": False}
-                )
+            except Exception as failure:
+                error = failure
+                saved = getattr(failure, "saved", [])
+            for path, size in saved:
+                try:
+                    if before.get(path) != hashlib.sha256(path.read_bytes()).digest():
+                        changed.append((path, size))
+                except OSError as failure:
+                    error = DownloadError([error, failure] if error else [failure], saved)
+            results.append({
+                "module": module, "saved": saved, "changed": changed, "error": error,
+                "skipped": error is None and bool(saved) and not changed,
+            })
 
     return results
