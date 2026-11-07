@@ -28,7 +28,8 @@ def _assignment_due(cell):
         stamp = element.get("data-timestamp")
         if stamp:
             try:
-                return datetime.fromtimestamp(int(stamp), JAKARTA).isoformat()
+                if int(stamp) > 0:
+                    return datetime.fromtimestamp(int(stamp), JAKARTA).isoformat()
             except (ValueError, OverflowError, OSError):
                 pass
         value = element.get("datetime")

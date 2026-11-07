@@ -33,6 +33,11 @@ def _enrolled_courses(client):
             "customfieldvalue": "",
         },
     )
+    if not isinstance(data, dict) or not isinstance(data.get("courses"), list):
+        raise ValueError("Respons daftar matkul Moodle tidak valid.")
+    if any(not isinstance(course, dict) or not isinstance(course.get("id"), int)
+           or course["id"] <= 0 for course in data["courses"]):
+        raise ValueError("Identitas matkul Moodle tidak valid.")
     return [
         {
             "id": course["id"],
@@ -68,7 +73,9 @@ def _fallback_courses(client):
     return courses
 
 
-def list_courses(client):
+def list_courses(client, *, strict=False):
+    if strict:
+        return _enrolled_courses(client)
     try:
         return _enrolled_courses(client)
     except Exception:
@@ -134,4 +141,6 @@ def get_contents(client, course_id):
                 "modules": modules,
             }
         )
+    if not sections:
+        raise ValueError(f"Struktur section course {course_id} tidak ditemukan; hasil belum terverifikasi.")
     return sections

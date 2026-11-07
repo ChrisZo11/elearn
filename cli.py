@@ -11,13 +11,14 @@
 
 import argparse
 import hashlib
+import json
 import sys
 from pathlib import Path
 
 import requests
 
 import db
-from activity import get_assignments, get_deadlines, get_forums
+from activity import get_assignment_overview, get_assignments, get_deadlines, get_forums
 from client import get_client
 from courses import get_contents, list_courses
 from download import download_course, download_module
@@ -70,6 +71,10 @@ def cmd_deadlines(client, args):
 
 
 def cmd_assignments(client, args):
+    if args.course_id is None or args.this_week:
+        print(json.dumps(get_assignment_overview(client, args.course_id),
+                         ensure_ascii=False, indent=2))
+        return
     assignments = get_assignments(client, args.course_id)
     if not assignments:
         print("nggak ada tugas")
@@ -105,7 +110,7 @@ def cmd_forums(client, args):
 
 def cmd_sync(client, args):
     connection = db.connect()
-    courses = {course["id"]: course for course in list_courses(client)}
+    courses = {course["id"]: course for course in list_courses(client, strict=True)}
     db.save_courses(connection, courses.values())
 
     course = courses.get(args.course_id)
@@ -130,16 +135,28 @@ def cmd_sync(client, args):
         if item["error"]:
             failed += 1
             print(f'  GAGAL  {module["name"][:55]}: {item["error"]}')
-            continue
         if item["skipped"]:
             skipped += 1
-            continue
-        downloaded += 1
+        elif item["saved"]:
+            downloaded += 1
+        changed_paths = {path for path, _ in item.get(
+            "changed", [] if item["skipped"] else item["saved"])}
         for path, size in item["saved"]:
-            db.record_file(connection, module["id"], args.course_id, path.name, path, size)
-            print(f"  OK     {path.name[:55]}  ({size:,}b)")
+            exists = connection.execute(
+                "SELECT 1 FROM files WHERE module_id = ? AND filename = ?",
+                (module["id"], path.name),
+            ).fetchone()
+            if path in changed_paths or not exists or args.force:
+                db.record_file(connection, module["id"], args.course_id, path.name, path, size)
+            status = "OK" if path in changed_paths else "SAMA"
+            print(f"  {status:<6} {path.name[:55]}  ({size:,}b)")
 
     print(f"\ndownload: {downloaded}, skip: {skipped}, gagal: {failed}")
+    total = sum(module["type"] in {"resource", "folder"}
+                for section in sections for module in section["modules"])
+    if len(results) < total:
+        print(f"Belum lengkap: diperiksa {len(results)} dari {total} modul (--limit).")
+    connection.close()
 
 
 def cmd_index(client, args):
@@ -241,16 +258,17 @@ def main():
     deadlines = sub.add_parser("deadlines", help="deadline yang mau datang")
     deadlines.add_argument("--days", type=int, default=30, help="jangkauan hari (default: 30)")
 
-    assignments = sub.add_parser("assignments", help="tugas satu matkul")
-    assignments.add_argument("course_id", type=int)
+    assignments = sub.add_parser("assignments", help="rekap minggu ini atau tugas satu matkul")
+    assignments.add_argument("course_id", type=int, nargs="?")
+    assignments.add_argument("--this-week", action="store_true", help="rekap mingguan zona Jakarta")
 
     forums = sub.add_parser("forums", help="diskusi forum satu matkul")
     forums.add_argument("course_id", type=int)
 
     sync = sub.add_parser("sync", help="download semua materi satu matkul")
     sync.add_argument("course_id", type=int)
-    sync.add_argument("--limit", type=int, default=None, help="batasi jumlah modul")
-    sync.add_argument("--force", action="store_true", help="download ulang walau udah ada")
+    sync.add_argument("--limit", type=int, default=None, help="batasi modul yang diperiksa")
+    sync.add_argument("--force", action="store_true", help="daftarkan ulang file untuk index")
 
     sub.add_parser("index", help="ekstrak teks + index semua file yang udah di-download")
 

@@ -74,7 +74,7 @@ class RegressionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             download.download_module(Mock(), 1, subdir='../outside')
 
-    def test_skipped_modules_do_not_consume_limit(self):
+    def test_cached_modules_are_rechecked_within_limit(self):
         with closing(db.connect()) as connection:
             path = self.root / 'existing.txt'
             path.write_text('existing')
@@ -82,9 +82,9 @@ class RegressionTests(unittest.TestCase):
             with patch.object(download, 'download_module', return_value=[]) as get:
                 result = download.download_course(Mock(), 10, limit=1, connection=connection,
                                                   sections=self.sections)
-            self.assertEqual([x['module']['id'] for x in result], [1, 2])
-            self.assertTrue(result[0]['skipped'])
-            self.assertEqual(get.call_args.args[1], 2)
+            self.assertEqual([x['module']['id'] for x in result], [1])
+            get.assert_called_once()
+            self.assertEqual(get.call_args.args[1], 1)
 
     def test_search_quotes_and_invalid_limit(self):
         with closing(db.connect()) as connection:
@@ -100,6 +100,7 @@ class RegressionTests(unittest.TestCase):
         content = 'abcdef' * 10
         path.write_text(content)
         with patch.object(mcp, 'get_contents', return_value=self.sections), \
+             patch.object(mcp, '_list_courses', return_value=[{'id': 10, 'shortname': 'test'}]), \
              patch.object(mcp, 'download_module', return_value=[(path, len(content))]), \
              patch.object(mcp, 'MAX_CHARS', 10):
             mcp.list_materials(10)

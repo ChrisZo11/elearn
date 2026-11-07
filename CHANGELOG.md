@@ -11,7 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Cookie sesi mempertahankan atribut; sesi format lama dibatasi ke LMS/HTTPS.
 - Download diisolasi per modul dan file folder dibedakan berdasarkan URL.
-- Modul yang di-skip tidak lagi menghabiskan limit sync.
+- Sync memeriksa isi remote meskipun file lokal sudah tersedia; limit membatasi
+  jumlah modul yang diperiksa, termasuk yang tidak berubah.
+- Perubahan file menyimpan versi lama sebelum penggantian atomik; folder yang
+  gagal sebagian tetap melaporkan dan menyimpan lampiran yang berhasil.
 - MCP menyimpan metadata matkul/modul dan memperbaiki asal matkul di cache.
 - Error ekstraksi dilaporkan; sync mencoba ulang ekstraksi file tersimpan.
 - Pencarian dengan tanda kutip tidak lagi gagal pada fallback FTS5.
@@ -21,20 +24,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read_material` untuk membaca Markdown panjang secara bertahap.
 - Opsi `force` pada `sync_course` untuk refresh manual.
 - Tes regresi offline dengan `unittest`, tanpa dependency tambahan.
+- Rekap tugas mingguan Asia/Jakarta melalui `get_assignments()` dan CLI
+  `assignments`, dengan status belum dikumpulkan, overdue, unknown, dan kegagalan
+  per matkul. Daftar tugas per matkul tetap tersedia.
+- Sync MCP memeriksa semua modul secara default dan melaporkan cakupan parsial.
+- Tes parser tugas serta alur MCP, refresh, dan keamanan versi file.
 
 ## Rencana (belum diimplementasikan)
 
 ### Added
 
-- Dedup sebelum download: kunci `(section, nama, tipe)` biar `sync` nggak
-  nembak 174 request untuk 15 file unik di ITSM.
-- Incremental sync pakai `timemodified` dari halaman course, biar file yang
-  diganti dosen ikut ke-refresh.
-- Cek cache di `fetch_material` sebelum download ulang.
-- `deadlines` sertakan event yang udah lewat, ditandai `overdue`.
+- Kurangi transfer file dengan validator perubahan server yang terverifikasi,
+  tanpa menggabungkan materi berbeda berdasarkan nama saja.
 - Dukungan arsip `.zip` dan format lama `.doc` / `.ppt`.
 - Nilai di `assignments`, bukan cuma status submit.
-- Unit test pakai fixture HTML, biar parser rusak ketahuan tanpa nembak server.
+- Perluas fixture HTML ke parser course dan forum.
 
 ### Changed
 

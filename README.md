@@ -15,6 +15,8 @@ tidak mengirim tugas, menulis forum, atau mengubah profil.
   dengan SQLite FTS5.
 - Melihat deadline mendatang, status submit tugas per mata kuliah, dan daftar
   diskusi forum melalui CLI.
+- Merekap tugas minggu Senin–Minggu zona Jakarta, termasuk tugas yang sudah
+  dikumpulkan, dengan kelompok terpisah untuk tugas mendatang dan overdue.
 - Menyediakan 8 tool MCP untuk agent, termasuk membaca materi panjang bertahap.
 
 ## Setup
@@ -84,8 +86,8 @@ tanpa login atau menghubungi LMS.
 | `read_material(module_id, filename, offset=0, limit=20000)` | Baca Markdown tersimpan tanpa download ulang. |
 | `search_materials(query, limit=10)` | Cari materi yang sudah di-index secara lokal. |
 | `get_deadlines(days=30)` | Event kalender dan deadline mendatang. |
-| `get_assignments(course_id)` | Nama tugas, due date, dan status submit per mata kuliah. |
-| `sync_course(course_id, limit=20, force=False)` | Download dan index materi satu mata kuliah. |
+| `get_assignments(course_id=None, this_week=False)` | Tanpa ID: rekap mingguan semua matkul. Dengan ID: daftar tugas matkul; tambahkan `this_week=True` untuk rekap matkul itu. |
+| `sync_course(course_id, limit=None, force=False)` | Periksa, download, dan index semua materi satu mata kuliah; simpan versi sebelumnya jika berubah. |
 
 Alur baca: `list_courses` → `list_materials` → `fetch_material`. Jalankan
 `list_materials` terlebih dahulu agar file terhubung ke mata kuliahnya di cache.
@@ -98,10 +100,21 @@ atau `error`. Jika `truncated=true`, teruskan ke `read_material` dengan
 20.000 karakter); nilai tersebut juga menjadi default dan maksimum `limit`
 untuk `read_material`. Atur lewat environment server MCP.
 
-`sync_course` melaporkan download, skip, kegagalan download, file ter-index, dan
-rincian masalah dalam `errors`. File tersimpan yang belum berhasil diekstrak
-akan dicoba lagi pada sync berikutnya. `limit` menghitung modul yang dicoba
-di-download, termasuk yang gagal, bukan modul yang di-skip.
+Untuk "apa tugas minggu ini?", panggil `get_assignments()`; data diambil langsung
+dari Moodle pada setiap panggilan. `overview` mencakup semua tugas yang jatuh
+tempo Senin 00:00 sampai sebelum Senin berikutnya, dalam zona Asia/Jakarta.
+`unsubmitted.this_week` berisi tugas yang belum dikumpulkan dengan deadline yang
+belum lewat minggu ini; `unsubmitted.overdue` berisi semua yang sudah lewat.
+Status atau tanggal yang tidak dikenali masuk `unknown`. Periksa `complete` dan
+`errors`: kegagalan suatu matkul tidak berarti matkul tersebut tidak punya tugas.
+
+`sync_course` memeriksa semua modul file secara default. Hasilnya melaporkan
+`downloaded` (file baru/berubah), `unchanged` (file sama), `skipped` (modul yang
+seluruh filenya sama), `indexed`, `failed`, dan rincian `errors`. Periksa
+`complete`; jika `limited=true`, masih ada modul yang belum diperiksa.
+`limit` menghitung semua modul yang diperiksa, termasuk modul dengan file lokal.
+Ekstraksi yang gagal dicoba lagi pada sync berikutnya. `force=True` juga memaksa
+index ulang; byte file yang sama tetap tidak ditulis ulang.
 
 ## Alur CLI
 
@@ -124,7 +137,9 @@ python cli.py get 24543 --type folder
 
 # Aktivitas
 python cli.py deadlines --days 7
+python cli.py assignments
 python cli.py assignments 1198
+python cli.py assignments 1198 --this-week
 python cli.py forums 1198
 ```
 
@@ -132,9 +147,12 @@ python cli.py forums 1198
 keduanya.** CLI `get` hanya menyimpan file, tanpa mendaftarkannya ke database
 untuk `index`. Gunakan `sync` atau MCP `fetch_material` jika materi perlu dicari.
 
+CLI `assignments` tanpa ID menampilkan rekap mingguan sebagai JSON. Dengan ID,
+format daftar tugas lama tetap tersedia; `--this-week` memilih rekap matkul itu.
+
 CLI `sync` tidak membatasi jumlah modul secara default. Tambahkan `--limit 5`
-untuk percobaan kecil, atau `--force` untuk mengambil ulang file yang sudah ada,
-lalu jalankan `index` kembali. Lihat opsi lengkap dengan
+untuk percobaan kecil. Setiap sync memeriksa file remote; `--force` juga
+mendaftarkan ulang file untuk di-index. Lanjutkan dengan `index`. Lihat opsi dengan
 `python cli.py --help` atau `python cli.py sync --help`.
 
 ## File dan penyimpanan
@@ -153,6 +171,9 @@ lalu jalankan `index` kembali. Lihat opsi lengkap dengan
 Hasil sync berada di `download/<matkul>/<section>/<module_id>/`. Download satu
 modul berada di `download/[subdir/]<module_id>/`. File dari modul `folder`
 mendapat prefix berdasarkan URL sumber agar nama sama tidak saling menimpa.
+Saat isi file berubah, versi sebelumnya disimpan dalam `.versions/` di folder
+modul sebelum penggantian. File dengan isi sama tidak ditulis ulang. Jika sebagian
+lampiran gagal, file yang berhasil tetap disimpan dan kegagalannya dilaporkan.
 
 `.env`, `.session.json`, `elearn.db`, dan `download/` diabaikan Git. Jangan
 membagikan kredensial atau cookie sesi; cookie memberikan akses ke akun selama
@@ -161,26 +182,29 @@ sesi masih berlaku.
 ## Batasan
 
 - Parser bergantung pada HTML dan AJAX Moodle; perubahan situs dapat merusaknya.
-- Sync melewati modul jika file tercatat di database dan masih ada di disk.
-  Ini **bukan pemeriksaan perubahan di server**: file yang diganti atau ditambah
-  dosen belum terdeteksi otomatis. `--force` / `force=True` mengambil ulang;
-  file dengan path sama ditimpa, tanpa penyimpanan versi lama.
+- Sync mengambil byte remote untuk membandingkan isi. File yang tidak berubah
+  tidak digandakan secara lokal, tetapi tetap memakai bandwidth download.
+  Belum ada validator perubahan server yang terverifikasi.
 - Belum ada pemilihan section untuk sync, meskipun hasil download dikelompokkan
   per section. Cache dari struktur folder lama tidak dipindahkan otomatis.
-- Deadline memakai rentang hari mulai sekarang dan meminta maksimal 50 event
-  tanpa pagination. Hasilnya bukan rekap mingguan Senin–Minggu zona Jakarta,
-  tidak mencakup overdue, dan belum mengelompokkan tugas yang belum dikumpulkan.
+- `get_deadlines` / CLI `deadlines` tetap memakai rentang hari mulai sekarang,
+  maksimal 50 event tanpa pagination. Gunakan rekap `get_assignments()` untuk
+  minggu kalender dan tugas overdue.
+- Tanggal tanpa zona waktu ditafsirkan sebagai waktu Jakarta. Tanggal/status
+  Moodle yang tidak dikenali dilaporkan sebagai unknown, bukan ditebak.
 - Pencarian hanya mencakup teks yang sudah di-index, berbasis kata kunci tanpa
   stemming. Format seperti DOC, PPT, ZIP, dan RAR tidak diekstrak.
 - Form login menetapkan `degree=s1`; akun S2 belum didukung tanpa perubahan kode.
-- Tes regresi memakai data simulasi; parser HTML belum memiliki fixture test.
+- Pemeriksaan berjalan saat tool dipanggil; belum ada scheduler atau notifikasi.
+- Tes memakai respons Moodle simulasi; kompatibilitas situs langsung masih perlu
+  diperiksa saat markup atau bahasa Moodle berubah.
 
 ## Pemeriksaan lokal
 
 Tanpa kredensial atau koneksi LMS:
 
 ```bash
-python -m unittest -v test_regressions
+python -m unittest discover -v
 python mcp_server.py --check
 ```
 

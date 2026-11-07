@@ -61,6 +61,7 @@ class AssignmentTests(unittest.TestCase):
             ('Invalid', '31 November 2026, 23:59', 'Reopened'),
             ('Ambiguous', '11/10/2026 23:59', 'Unrecognised'),
             ('No time', '10 November 2026', 'Pending'),
+            ('No timestamp', '<span data-timestamp="0">-</span>', '-'),
         ])
         for item in get_assignments(client, 10):
             self.assertIsNone(item['due_at'])

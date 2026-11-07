@@ -31,10 +31,11 @@ from mcp.server.mcpserver import MCPServer
 
 import db
 from activity import get_assignments as _get_assignments
+from activity import get_assignment_overview
 from activity import get_deadlines as _get_deadlines
 from client import get_client
 from courses import get_contents, list_courses as _list_courses
-from download import download_course, download_module
+from download import download_course, download_module, safe_name
 from extract import extract_markdown
 
 MAX_CHARS = max(1, int(os.getenv("ELEARN_MAX_CHARS", "20000")))
@@ -47,7 +48,10 @@ server = MCPServer(
         "section dan modulnya, lalu fetch_material(module_id) buat baca isinya "
         "sebagai Markdown. search_materials(query) nyari di materi yang udah "
         "pernah di-fetch. get_deadlines() buat deadline, get_assignments(course_id) "
-        "buat status submit tugas. Kalau truncated=true, pakai read_material dengan "
+        "buat status submit tugas. get_assignments() tanpa course_id memberi rekap "
+        "minggu ini zona Jakarta dan tugas belum dikumpulkan/overdue dari Moodle terbaru. "
+        "sync_course(course_id) mengunduh semua materi; periksa complete dan errors. "
+        "Kalau truncated=true, pakai read_material dengan "
         "module_id, filename, dan next_offset untuk baca lanjutannya."
     ),
 )
@@ -148,14 +152,37 @@ def fetch_material(module_id: int, modtype: str = "resource") -> dict:
     """Download, index, dan baca materi. Jika truncated, lanjutkan lewat read_material."""
     with closing(db.connect()) as connection:
         row = connection.execute(
-            "SELECT course_id FROM modules WHERE id = ?", (module_id,)
+            "SELECT modules.course_id, modules.section_name, courses.shortname "
+            "FROM modules LEFT JOIN courses ON modules.course_id = courses.id "
+            "WHERE modules.id = ?", (module_id,)
         ).fetchone()
         course_id = row["course_id"] if row else 0
+        subdir = ""
+        if row:
+            shortname = row["shortname"]
+            if not shortname:
+                courses = _list_courses(client(), strict=True)
+                db.save_courses(connection, courses)
+                course = next((course for course in courses if course["id"] == course_id), None)
+                if course is None:
+                    raise ValueError("Matkul tidak ditemukan; jalankan list_courses dan list_materials lagi.")
+                shortname = course["shortname"]
+            subject = safe_name(shortname or f"course-{course_id}")
+            subdir = f"{subject}/{safe_name(row['section_name'])}"
+        errors = []
+        try:
+            saved = download_module(client(), module_id, modtype, subdir)
+        except Exception as error:
+            saved = getattr(error, "saved", [])
+            if not saved:
+                raise
+            errors.append(f"{type(error).__name__}: {error}")
         files = [
             _index_file(connection, module_id, course_id, path, size)
-            for path, size in download_module(client(), module_id, modtype)
+            for path, size in saved
         ]
-    return {"files": files}
+    return {"files": files, "errors": errors,
+            "complete": not errors and all(item["status"] == "indexed" for item in files)}
 
 
 @server.tool(structured_output=False)
@@ -198,19 +225,31 @@ def get_deadlines(days: int = 30) -> list[dict]:
 
 @server.tool(structured_output=False)
 @safe_tool
-def get_assignments(course_id: int) -> list[dict]:
-    """Daftar tugas satu matkul: nama, due date, dan status submit."""
+def get_assignments(course_id: int | None = None, this_week: bool = False) -> list[dict] | dict:
+    """Tanpa course_id: rekap minggu Jakarta + unsubmitted/overdue, diperiksa langsung.
+
+    course_id saja mempertahankan daftar tugas satu matkul. this_week=True
+    membatasi rekap mingguan ke matkul tersebut. Periksa complete, unknown, errors.
+    """
+    if course_id is None or this_week:
+        return get_assignment_overview(client(), course_id)
     return _get_assignments(client(), course_id)
 
 
 @server.tool(structured_output=False)
 @safe_tool
-def sync_course(course_id: int, limit: int = 20, force: bool = False) -> dict:
-    """Download maksimal limit modul baru, lalu index; force=True untuk refresh file lama."""
-    if limit <= 0:
+def sync_course(course_id: int, limit: int | None = None, force: bool = False) -> dict:
+    """Periksa semua materi terbaru, simpan perubahan/versi lama, lalu index.
+
+    limit opsional membatasi modul yang diperiksa, termasuk file lokal.
+    complete=False berarti ada kegagalan atau batas limit belum mencakup semua.
+    """
+    if course_id <= 0:
+        raise ValueError("course_id harus positif")
+    if limit is not None and limit <= 0:
         raise ValueError("limit harus positif")
     with closing(db.connect()) as connection:
-        courses = {course["id"]: course for course in _list_courses(client())}
+        courses = {course["id"]: course for course in _list_courses(client(), strict=True)}
         db.save_courses(connection, courses.values())
         course = courses.get(course_id)
         shortname = course["shortname"] if course else f"course-{course_id}"
@@ -220,33 +259,47 @@ def sync_course(course_id: int, limit: int = 20, force: bool = False) -> dict:
             client(), course_id, shortname, limit=limit, connection=connection,
             sections=sections, force=force,
         )
-        downloaded = skipped = failed = indexed = 0
+        downloaded = unchanged = skipped = failed = indexed = 0
         errors = []
         for item in results:
             module_id = item["module"]["id"]
             if item["error"]:
                 failed += 1
                 errors.append({"module_id": module_id, "error": str(item["error"])})
-                continue
             saved = item["saved"]
+            changed = item.get("changed", [] if item["skipped"] else saved)
+            downloaded += len(changed)
+            unchanged += len(saved) - len(changed)
             if item["skipped"]:
                 skipped += 1
-                rows = connection.execute(
-                    "SELECT path, size, text_path FROM files WHERE module_id = ?", (module_id,)
-                ).fetchall()
-                saved = [(Path(row["path"]), row["size"]) for row in rows
-                         if not row["text_path"] or not Path(row["text_path"]).exists()]
-            else:
-                downloaded += len(saved)
+                if not saved:
+                    rows = connection.execute(
+                        "SELECT path, size FROM files WHERE module_id = ?", (module_id,)
+                    ).fetchall()
+                    saved = [(Path(row["path"]), row["size"]) for row in rows]
+            changed_paths = {path for path, _ in changed}
             for path, size in saved:
+                row = connection.execute(
+                    "SELECT path, text_path FROM files WHERE module_id = ? AND filename = ?",
+                    (module_id, path.name),
+                ).fetchone()
+                if (not force and path not in changed_paths and row
+                        and row["path"] == str(path) and row["text_path"]
+                        and Path(row["text_path"]).exists()):
+                    continue
                 result = _index_file(connection, module_id, course_id, path, size)
                 if result["status"] == "indexed":
                     indexed += 1
                 else:
                     errors.append({"module_id": module_id, "filename": path.name,
                                    "status": result["status"], "error": result.get("error")})
-        return {"downloaded": downloaded, "skipped": skipped, "failed": failed,
-                "indexed": indexed, "errors": errors}
+        total = sum(module["type"] in {"resource", "folder"}
+                    for section in sections for module in section["modules"])
+        limited = len(results) < total
+        return {"downloaded": downloaded, "unchanged": unchanged, "skipped": skipped,
+                "failed": failed, "indexed": indexed, "errors": errors,
+                "checked": len(results), "total": total, "limited": limited,
+                "complete": not limited and not errors}
 
 
 def main():
