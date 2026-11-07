@@ -25,6 +25,19 @@ def machine_date(value):
 
 
 class AssignmentTests(unittest.TestCase):
+    def test_live_moodle_utc_offset_dates(self):
+        client = Mock()
+        client.get.return_value = assignment_page([
+            ('Live format', 'Tuesday, 3 November 2026, 00:00 UTC+0700', 'No submission'),
+            ('Other offset', 'Sunday, 8 November 2026, 18:00 UTC+0000', 'Submitted for grading'),
+            ('Colon offset', 'Monday, 9 November 2026, 01:00 UTC+07:00', 'No submission'),
+            ('Invalid offset', 'Monday, 9 November 2026, 01:00 UTC+2500', 'No submission'),
+        ])
+        self.assertEqual([item['due_at'] for item in get_assignments(client, 10)], [
+            '2026-11-03T00:00:00+07:00', '2026-11-09T01:00:00+07:00',
+            '2026-11-09T01:00:00+07:00', None,
+        ])
+
     def test_legacy_fields_and_localised_dates(self):
         client = Mock()
         client.get.return_value = assignment_page([

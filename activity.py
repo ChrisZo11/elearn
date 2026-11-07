@@ -45,18 +45,20 @@ def _assignment_due(cell):
         r"(?:(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
         r"senin|selasa|rabu|kamis|jumat|jum'at|sabtu|minggu),?\s+)?"
         r"(\d{1,2})\s+([a-z]+)\s+(\d{4}),?\s+(\d{1,2})[:.](\d{2})"
-        r"(?:\s*(am|pm))?", text,
+        r"(?:\s*(am|pm))?(?:\s+((?:utc|gmt)(?:[+-]\d{2}:?\d{2})?))?", text,
     )
     if not match:
         return None
-    day, month, year, hour, minute, period = match.groups()
+    day, month, year, hour, minute, period, zone = match.groups()
     hour = int(hour)
     if period:
         if not 1 <= hour <= 12:
             return None
         hour = hour % 12 + (12 if period == "pm" else 0)
     try:
-        return datetime(int(year), MONTHS[month], int(day), hour, int(minute), tzinfo=JAKARTA).isoformat()
+        tz = datetime.strptime(zone[3:] or "+0000", "%z").tzinfo if zone else JAKARTA
+        return datetime(int(year), MONTHS[month], int(day), hour, int(minute),
+                        tzinfo=tz).astimezone(JAKARTA).isoformat()
     except (KeyError, ValueError):
         return None
 

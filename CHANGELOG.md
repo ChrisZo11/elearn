@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Parser deadline mendukung akhiran zona waktu Moodle seperti `UTC+0700`;
+  tanggal dikonversi ke Asia/Jakarta untuk rekap mingguan.
 - Cookie sesi mempertahankan atribut; sesi format lama dibatasi ke LMS/HTTPS.
 - Download diisolasi per modul dan file folder dibedakan berdasarkan URL.
 - Sync memeriksa isi remote meskipun file lokal sudah tersedia; limit membatasi
