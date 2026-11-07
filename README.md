@@ -8,7 +8,7 @@ Jadi ini hasil reverse-engineering: HTML scraping, AJAX Moodle, dan beberapa
 temuan yang nggak kelihatan dari luar.
 
 ```
-9 file Python · ~1600 baris · 7 MCP tool · 0 dependency berbayar
+8 MCP tool · SQLite + FTS5 · tes regresi offline · 0 dependency berbayar
 ```
 
 Riwayat perubahan ada di [CHANGELOG.md](CHANGELOG.md).
@@ -39,7 +39,7 @@ Atau, lebih berguna lagi, jadi tool yang bisa dipanggil AI agent langsung.
 └───────────────────────────┬──────────────────────────────────┘
                             │  MCP · JSON-RPC over stdio
 ┌───────────────────────────▼──────────────────────────────────┐
-│  mcp_server.py                              7 tools          │
+│  mcp_server.py                              8 tools          │
 │  list_courses · list_materials · fetch_material              │
 │  search_materials · get_deadlines · get_assignments          │
 │  sync_course                                                 │
@@ -209,7 +209,7 @@ Di server MCP, stdout itu kanal JSON-RPC. Satu baris nyasar
 | `extract.py` | PDF/DOCX/PPTX/XLSX/CSV → Markdown |
 | `db.py` | SQLite cache + FTS5, dedup via sha1 |
 | `cli.py` | 10 command |
-| `mcp_server.py` | 7 tool MCP |
+| `mcp_server.py` | 8 tool MCP |
 
 ---
 
@@ -268,15 +268,39 @@ Config client:
 |---|---|
 | `list_courses()` | daftar matkul |
 | `list_materials(course_id)` | section + modul |
-| `fetch_material(module_id, modtype)` | download + balikin Markdown |
+| `fetch_material(module_id, modtype)` | download + balikin Markdown dan status ekstraksi |
+| `read_material(module_id, filename, offset, limit)` | baca lanjutan Markdown tanpa download ulang |
 | `search_materials(query, limit)` | cari di materi ter-index |
 | `get_deadlines(days)` | deadline |
 | `get_assignments(course_id)` | tugas + status submit |
-| `sync_course(course_id, limit)` | download banyak sekaligus |
+| `sync_course(course_id, limit, force)` | download + index; force untuk refresh |
 
 Isi Markdown dipotong `ELEARN_MAX_CHARS` (default 20000) biar nggak banjirin
-context window. Kalau kepotong, `truncated` jadi `true` dan path lengkap tetap
-dikasih.
+context window. Kalau kepotong, `truncated` jadi `true`; panggil
+`read_material(module_id, filename, offset=next_offset)` sampai `next_offset`
+bernilai `null`. `limit` pembacaan maksimal `ELEARN_MAX_CHARS` karakter.
+
+`fetch_material` melaporkan status `indexed`, `unsupported`, `empty`, atau
+`error` per file. `sync_course` mengembalikan jumlah download, skip, kegagalan
+download, file ter-index, serta rincian masalah di `errors`. File tersimpan
+yang ekstraksinya gagal akan dicoba lagi pada sync berikutnya tanpa download.
+Batas sync menghitung modul yang dicoba di-download, bukan modul yang di-skip.
+
+Download baru dipisahkan menurut ID modul. Nama file di dalam folder diberi
+prefix dari URL sumber supaya nama sama tidak saling menimpa. Cache lama tidak
+dipindah otomatis; gunakan `sync_course(course_id, force=True)` atau CLI
+`sync COURSE_ID --force` lalu `index` untuk mengambil ulang file lama.
+Refresh otomatis saat dosen mengganti file belum tersedia.
+
+Cookie baru menyimpan atribut domain/path/secure/expiry. Format sesi lama tetap
+bisa dibaca, dengan cookie dibatasi ke domain LMS dan HTTPS.
+
+Tes lokal tanpa kredensial atau koneksi LMS:
+
+```bash
+python -m unittest -v test_regressions
+python mcp_server.py --check
+```
 
 ---
 
@@ -307,7 +331,7 @@ Butuh Python 3.10+. Dependency: `requests`, `beautifulsoup4`, `python-dotenv`,
 - **`deadlines` nggak nampilin yang overdue** (`timesortfrom` di-set ke `now`).
 - **Format lama nggak didukung**: `.doc`, `.ppt`, `.zip`, `.rar`.
 - **Search keyword-only**, tanpa stemming. "review" nggak nemu "reviews".
-- **Nggak ada unit test.** Semua verifikasi manual.
+- **Parser HTML belum punya fixture test.** Tes regresi mencakup cookie, download, sync, search, dan alur MCP dengan data simulasi.
 - **`degree=s1` hardcoded** di form login. Mahasiswa S2 perlu ganti manual.
 
 ---

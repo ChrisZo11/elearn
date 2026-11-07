@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Cookie sesi mempertahankan atribut; sesi format lama dibatasi ke LMS/HTTPS.
+- Download diisolasi per modul dan file folder dibedakan berdasarkan URL.
+- Modul yang di-skip tidak lagi menghabiskan limit sync.
+- MCP menyimpan metadata matkul/modul dan memperbaiki asal matkul di cache.
+- Error ekstraksi dilaporkan; sync mencoba ulang ekstraksi file tersimpan.
+- Pencarian dengan tanda kutip tidak lagi gagal pada fallback FTS5.
+
+### Added
+
+- `read_material` untuk membaca Markdown panjang secara bertahap.
+- Opsi `force` pada `sync_course` untuk refresh manual.
+- Tes regresi offline dengan `unittest`, tanpa dependency tambahan.
+
+## Rencana (belum diimplementasikan)
+
 ### Added
 
 - Dedup sebelum download: kunci `(section, nama, tipe)` biar `sync` nggak

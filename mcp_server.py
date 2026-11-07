@@ -24,6 +24,8 @@ import functools
 import hashlib
 import os
 import sys
+from contextlib import closing
+from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
@@ -35,7 +37,7 @@ from courses import get_contents, list_courses as _list_courses
 from download import download_course, download_module
 from extract import extract_markdown
 
-MAX_CHARS = int(os.getenv("ELEARN_MAX_CHARS", "20000"))
+MAX_CHARS = max(1, int(os.getenv("ELEARN_MAX_CHARS", "20000")))
 
 server = MCPServer(
     "elearn",
@@ -45,7 +47,8 @@ server = MCPServer(
         "section dan modulnya, lalu fetch_material(module_id) buat baca isinya "
         "sebagai Markdown. search_materials(query) nyari di materi yang udah "
         "pernah di-fetch. get_deadlines() buat deadline, get_assignments(course_id) "
-        "buat status submit tugas."
+        "buat status submit tugas. Kalau truncated=true, pakai read_material dengan "
+        "module_id, filename, dan next_offset untuk baca lanjutannya."
     ),
 )
 
@@ -81,7 +84,10 @@ def safe_tool(function):
 @safe_tool
 def list_courses() -> list[dict]:
     """Daftar matkul yang diikuti: id, shortname, dan nama lengkap."""
-    return _list_courses(client())
+    courses = _list_courses(client())
+    with closing(db.connect()) as connection:
+        db.save_courses(connection, courses)
+    return courses
 
 
 @server.tool(structured_output=False)
@@ -92,6 +98,9 @@ def list_materials(course_id: int) -> list[dict]:
     Modul bertipe `resource` atau `folder` isinya file beneran dan bisa
     di-fetch. Tipe lain (assign, forum, url, quiz, zoom) bukan file.
     """
+    sections = get_contents(client(), course_id)
+    with closing(db.connect()) as connection:
+        db.save_modules(connection, course_id, sections)
     return [
         {
             "section": section["name"],
@@ -100,52 +109,73 @@ def list_materials(course_id: int) -> list[dict]:
                 for module in section["modules"]
             ],
         }
-        for section in get_contents(client(), course_id)
+        for section in sections
     ]
+
+
+def _index_file(connection, module_id, course_id, path, size):
+    # Jangan biarkan hasil pencarian lama mewakili file baru yang gagal diekstrak.
+    connection.execute(
+        "DELETE FROM docs WHERE module_id = ? AND filename = ?", (module_id, path.name)
+    )
+    db.record_file(connection, module_id, course_id, path.name, path, size)
+    result = {"module_id": module_id, "filename": path.name, "path": str(path),
+              "size": size, "markdown": "", "truncated": False, "next_offset": None}
+    try:
+        markdown = extract_markdown(path)
+    except Exception as error:
+        return dict(result, status="error", error=f"{type(error).__name__}: {error}")
+    if markdown is None:
+        return dict(result, status="unsupported")
+    if not markdown.strip():
+        return dict(result, status="empty")
+
+    digest = hashlib.sha1(path.read_bytes()).hexdigest()
+    duplicate = db.already_indexed(connection, digest)
+    text_path = path.with_suffix(path.suffix + ".md")
+    text_path.write_text(markdown, encoding="utf-8")
+    if not duplicate:
+        db.index_doc(connection, course_id, module_id, path.name, markdown)
+    db.record_file(connection, module_id, course_id, path.name, path, size, digest, text_path)
+    truncated = len(markdown) > MAX_CHARS
+    return dict(result, status="indexed", markdown=markdown[:MAX_CHARS],
+                truncated=truncated, next_offset=MAX_CHARS if truncated else None)
 
 
 @server.tool(structured_output=False)
 @safe_tool
 def fetch_material(module_id: int, modtype: str = "resource") -> dict:
-    """Download satu materi, ekstrak jadi Markdown, dan index biar bisa dicari.
-
-    Balikin isi Markdown (dipotong MAX_CHARS) plus path file di disk.
-    """
-    connection = db.connect()
-    row = connection.execute(
-        "SELECT course_id FROM modules WHERE id = ?", (module_id,)
-    ).fetchone()
-    course_id = row["course_id"] if row else 0
-
-    files = []
-    for path, size in download_module(client(), module_id, modtype):
-        try:
-            markdown = extract_markdown(path)
-        except Exception:
-            markdown = None
-
-        if markdown:
-            # Course sering punya file identik di beberapa modul. Cek hash dulu
-            # biar search nggak balikin hasil dobel.
-            digest = hashlib.sha1(path.read_bytes()).hexdigest()
-            duplicate = db.already_indexed(connection, digest)
-            text_path = path.with_suffix(path.suffix + ".md")
-            text_path.write_text(markdown, encoding="utf-8")
-            db.record_file(
-                connection, module_id, course_id, path.name, path, size, digest, text_path
-            )
-            if not duplicate:
-                db.index_doc(connection, course_id, module_id, path.name, markdown)
-
-        files.append(
-            {
-                "path": str(path),
-                "size": size,
-                "markdown": (markdown or "")[:MAX_CHARS],
-                "truncated": bool(markdown and len(markdown) > MAX_CHARS),
-            }
-        )
+    """Download, index, dan baca materi. Jika truncated, lanjutkan lewat read_material."""
+    with closing(db.connect()) as connection:
+        row = connection.execute(
+            "SELECT course_id FROM modules WHERE id = ?", (module_id,)
+        ).fetchone()
+        course_id = row["course_id"] if row else 0
+        files = [
+            _index_file(connection, module_id, course_id, path, size)
+            for path, size in download_module(client(), module_id, modtype)
+        ]
     return {"files": files}
+
+
+@server.tool(structured_output=False)
+@safe_tool
+def read_material(module_id: int, filename: str, offset: int = 0, limit: int = MAX_CHARS) -> dict:
+    """Baca potongan Markdown tersimpan tanpa download; offset dihitung dalam karakter."""
+    if offset < 0 or not 1 <= limit <= MAX_CHARS:
+        raise ValueError(f"offset harus >= 0 dan limit harus 1..{MAX_CHARS}")
+    with closing(db.connect()) as connection:
+        row = connection.execute(
+            "SELECT text_path FROM files WHERE module_id = ? AND filename = ?",
+            (module_id, filename),
+        ).fetchone()
+    if not row or not row["text_path"]:
+        raise ValueError("Materi belum diekstrak. Jalankan fetch_material dulu.")
+    markdown = Path(row["text_path"]).read_text(encoding="utf-8")
+    end = min(offset + limit, len(markdown))
+    return {"module_id": module_id, "filename": filename, "offset": offset,
+            "markdown": markdown[offset:end], "truncated": end < len(markdown),
+            "next_offset": end if end < len(markdown) else None}
 
 
 @server.tool(structured_output=False)
@@ -155,7 +185,8 @@ def search_materials(query: str, limit: int = 10) -> list[dict]:
 
     Balikin nama file dan potongan teks di sekitar kata yang cocok.
     """
-    return db.search(db.connect(), query, limit)
+    with closing(db.connect()) as connection:
+        return db.search(connection, query, limit)
 
 
 @server.tool(structured_output=False)
@@ -174,48 +205,48 @@ def get_assignments(course_id: int) -> list[dict]:
 
 @server.tool(structured_output=False)
 @safe_tool
-def sync_course(course_id: int, limit: int = 20) -> dict:
-    """Download materi satu matkul (maksimal `limit` modul) lalu index.
-
-    Pakai ini kalau mau nyiapin banyak materi sekaligus sebelum search.
-    """
-    connection = db.connect()
-    courses = {course["id"]: course for course in _list_courses(client())}
-    course = courses.get(course_id)
-    shortname = course["shortname"] if course else f"course-{course_id}"
-
-    results = download_course(
-        client(), course_id, shortname, limit=limit, connection=connection
-    )
-
-    downloaded = skipped = failed = 0
-    for item in results:
-        module = item["module"]
-        if item["error"]:
-            failed += 1
-            continue
-        if item["skipped"]:
-            skipped += 1
-            continue
-        for path, size in item["saved"]:
-            db.record_file(connection, module["id"], course_id, path.name, path, size)
-            try:
-                markdown = extract_markdown(path)
-            except Exception:
-                markdown = None
-            if markdown:
-                digest = hashlib.sha1(path.read_bytes()).hexdigest()
-                duplicate = db.already_indexed(connection, digest)
-                text_path = path.with_suffix(path.suffix + ".md")
-                text_path.write_text(markdown, encoding="utf-8")
-                db.record_file(
-                    connection, module["id"], course_id, path.name, path, size, digest, text_path
-                )
-                if not duplicate:
-                    db.index_doc(connection, course_id, module["id"], path.name, markdown)
-            downloaded += 1
-
-    return {"downloaded": downloaded, "skipped": skipped, "failed": failed}
+def sync_course(course_id: int, limit: int = 20, force: bool = False) -> dict:
+    """Download maksimal limit modul baru, lalu index; force=True untuk refresh file lama."""
+    if limit <= 0:
+        raise ValueError("limit harus positif")
+    with closing(db.connect()) as connection:
+        courses = {course["id"]: course for course in _list_courses(client())}
+        db.save_courses(connection, courses.values())
+        course = courses.get(course_id)
+        shortname = course["shortname"] if course else f"course-{course_id}"
+        sections = get_contents(client(), course_id)
+        db.save_modules(connection, course_id, sections)
+        results = download_course(
+            client(), course_id, shortname, limit=limit, connection=connection,
+            sections=sections, force=force,
+        )
+        downloaded = skipped = failed = indexed = 0
+        errors = []
+        for item in results:
+            module_id = item["module"]["id"]
+            if item["error"]:
+                failed += 1
+                errors.append({"module_id": module_id, "error": str(item["error"])})
+                continue
+            saved = item["saved"]
+            if item["skipped"]:
+                skipped += 1
+                rows = connection.execute(
+                    "SELECT path, size, text_path FROM files WHERE module_id = ?", (module_id,)
+                ).fetchall()
+                saved = [(Path(row["path"]), row["size"]) for row in rows
+                         if not row["text_path"] or not Path(row["text_path"]).exists()]
+            else:
+                downloaded += len(saved)
+            for path, size in saved:
+                result = _index_file(connection, module_id, course_id, path, size)
+                if result["status"] == "indexed":
+                    indexed += 1
+                else:
+                    errors.append({"module_id": module_id, "filename": path.name,
+                                   "status": result["status"], "error": result.get("error")})
+        return {"downloaded": downloaded, "skipped": skipped, "failed": failed,
+                "indexed": indexed, "errors": errors}
 
 
 def main():

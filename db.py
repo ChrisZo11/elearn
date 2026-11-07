@@ -87,6 +87,11 @@ def save_modules(connection, course_id, sections):
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
         rows,
     )
+    for table in ("files", "docs"):
+        connection.executemany(
+            f"UPDATE {table} SET course_id = ? WHERE module_id = ?",
+            [(course_id, row[0]) for row in rows],
+        )
     connection.commit()
 
 
@@ -112,7 +117,9 @@ def already_indexed(connection, sha1):
     """True kalau isi file dengan sha1 ini udah pernah diekstrak."""
     return (
         connection.execute(
-            "SELECT 1 FROM files WHERE sha1 = ? AND text_path IS NOT NULL LIMIT 1", (sha1,)
+            "SELECT 1 FROM files JOIN docs ON files.module_id = docs.module_id "
+            "AND files.filename = docs.filename "
+            "WHERE files.sha1 = ? AND files.text_path IS NOT NULL LIMIT 1", (sha1,)
         ).fetchone()
         is not None
     )
@@ -131,6 +138,10 @@ def index_doc(connection, course_id, module_id, filename, body):
 
 def search(connection, query, limit=20):
     """Cari di semua teks materi. Balikin list dict."""
+    if limit <= 0:
+        raise ValueError("limit harus positif")
+    if not query.strip():
+        return []
     sql = (
         "SELECT course_id, module_id, filename, "
         "snippet(docs, 3, '[', ']', '...', 24) AS snippet "
@@ -141,7 +152,8 @@ def search(connection, query, limit=20):
     except sqlite3.OperationalError:
         # Query mengandung sintaks FTS5 yang nggak valid (misal "AND" di akhir).
         # Coba lagi sebagai frasa biasa.
-        rows = connection.execute(sql, (f'"{query}"', limit)).fetchall()
+        phrase = '"' + query.replace('"', '""') + '"'
+        rows = connection.execute(sql, (phrase, limit)).fetchall()
     return [dict(row) for row in rows]
 
 

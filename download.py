@@ -1,5 +1,7 @@
 """Download materi dari elearning."""
 
+import hashlib
+import html
 import re
 from pathlib import Path
 from urllib.parse import unquote
@@ -28,9 +30,9 @@ def _filename(response):
     return unquote(response.url.rsplit("/", 1)[-1].split("?")[0])
 
 
-def _save(response, target_dir):
+def _save(response, target_dir, prefix=""):
     target_dir.mkdir(parents=True, exist_ok=True)
-    path = target_dir / safe_name(_filename(response))
+    path = target_dir / (prefix + safe_name(_filename(response)))
     path.write_bytes(response.content)
     return path, len(response.content)
 
@@ -47,7 +49,11 @@ def download_module(client, module_id, modtype="resource", subdir=""):
             f"Yang bisa di-download: {', '.join(sorted(FILE_TYPES))}."
         )
 
-    target_dir = DOWNLOAD_DIR / subdir if subdir else DOWNLOAD_DIR
+    if module_id <= 0:
+        raise ValueError("module_id harus positif")
+    target_dir = (DOWNLOAD_DIR / subdir / str(module_id)).resolve()
+    if not target_dir.is_relative_to(DOWNLOAD_DIR.resolve()):
+        raise ValueError("subdir harus berada di dalam download/")
     response = client.get(f"/mod/{modtype}/view.php?id={module_id}")
 
     if modtype == "resource":
@@ -58,10 +64,13 @@ def download_module(client, module_id, modtype="resource", subdir=""):
             )
         return [_save(response, target_dir)]
 
-    links = sorted(set(PLUGINFILE.findall(response.text)))
+    links = sorted(set(html.unescape(link) for link in PLUGINFILE.findall(response.text)))
     if not links:
         raise ValueError(f"folder {module_id} nggak punya file.")
-    return [_save(client.get(link), target_dir) for link in links]
+    return [
+        _save(client.get(link), target_dir, hashlib.sha256(link.encode()).hexdigest()[:16] + "-")
+        for link in links
+    ]
 
 
 def download_course(
@@ -74,21 +83,21 @@ def download_course(
     bakal di-skip (kecuali force=True).
     Kalau `sections` dikasih, halaman course nggak di-fetch ulang.
     """
+    if limit is not None and limit <= 0:
+        raise ValueError("limit harus positif")
     if sections is None:
         from courses import get_contents
 
         sections = get_contents(client, course_id)
 
-    base = shortname or f"course-{course_id}"
+    base = safe_name(shortname or f"course-{course_id}")
     results = []
+    attempted = 0
 
     for section in sections:
         for module in section["modules"]:
             if module["type"] not in FILE_TYPES:
                 continue
-            if limit is not None and len(results) >= limit:
-                return results
-
             if connection is not None and not force:
                 rows = connection.execute(
                     "SELECT path FROM files WHERE module_id = ?", (module["id"],)
@@ -99,6 +108,9 @@ def download_course(
                     )
                     continue
 
+            if limit is not None and attempted >= limit:
+                return results
+            attempted += 1
             subdir = f"{base}/{safe_name(section['name'])}"
             try:
                 saved = download_module(client, module["id"], module["type"], subdir)

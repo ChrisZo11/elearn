@@ -13,12 +13,11 @@ import requests
 
 from login import (
     BASE,
-    SESSION_FILE,
     TIMEOUT,
     LoginError,
     load_credentials,
     load_session,
-    save_json,
+    save_session,
     session_login,
 )
 
@@ -45,10 +44,7 @@ class ElearnClient:
         username, password = load_credentials()
         self.session = session_login(username, password)
         self._sesskey = None
-        save_json(
-            SESSION_FILE,
-            {"cookies": requests.utils.dict_from_cookiejar(self.session.cookies)},
-        )
+        save_session(self.session)
 
     @staticmethod
     def _is_login_page(response):

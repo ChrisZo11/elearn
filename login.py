@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+from http.cookiejar import Cookie
 from pathlib import Path
 
 import requests
@@ -57,9 +58,27 @@ def load_session():
     """Bikin requests.Session dari cookie yang udah tersimpen."""
     cookies = json.loads(SESSION_FILE.read_text(encoding="utf-8"))["cookies"]
     session = requests.Session()
-    session.cookies.update(cookies)
+    if isinstance(cookies, dict):
+        # Format lama kehilangan domain: batasi ke LMS dan HTTPS saat dimuat.
+        for name, value in cookies.items():
+            session.cookies.set(name, value, domain="elearning.umn.ac.id", path="/", secure=True)
+    else:
+        for attributes in cookies:
+            cookie = Cookie(**attributes)
+            if not cookie.domain:
+                raise LoginError("Cookie tanpa domain. Login ulang: python login.py")
+            session.cookies.set_cookie(cookie)
     session.headers["User-Agent"] = USER_AGENT
     return session
+
+
+def save_session(session):
+    cookies = []
+    for cookie in session.cookies:
+        attributes = vars(cookie).copy()
+        attributes["rest"] = attributes.pop("_rest")
+        cookies.append(attributes)
+    save_json(SESSION_FILE, {"cookies": cookies})
 
 
 def call_ws(token, function, **params):
@@ -230,10 +249,7 @@ def main():
             return 0
 
         session = session_login(username, password)
-        save_json(
-            SESSION_FILE,
-            {"cookies": requests.utils.dict_from_cookiejar(session.cookies)},
-        )
+        save_session(session)
         print(f"Login session OK. Cookie disimpen di {SESSION_FILE.name}")
         return 0
 
