@@ -13,9 +13,9 @@ tidak mengirim tugas, menulis forum, atau mengubah profil.
 - Mengunduh modul `resource` dan `folder`, per modul atau per mata kuliah.
 - Mengekstrak PDF, DOCX, PPTX, XLSX, CSV, TXT, dan Markdown; mencari teks lokal
   dengan SQLite FTS5.
-- Melihat deadline mendatang, status submit tugas per mata kuliah, dan daftar
-  diskusi forum melalui CLI.
-- Menyediakan 8 tool MCP untuk agent, termasuk membaca materi panjang bertahap.
+- Melihat deadline mendatang, tugas yang belum dikumpulkan (`todo`), status
+  submit tugas per mata kuliah, dan daftar diskusi forum melalui CLI.
+- Menyediakan 9 tool MCP untuk agent, termasuk membaca materi panjang bertahap.
 
 ## Setup
 
