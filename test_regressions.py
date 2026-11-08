@@ -10,6 +10,8 @@ import requests
 import db
 import download
 import login
+import activity
+import cli
 import mcp_server as mcp
 
 
@@ -181,6 +183,165 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(result['status'], 'error')
             self.assertEqual(db.search(connection, 'old'), [])
         self.assertIn('error', mcp.read_material(1, path.name))
+
+    def _make_assignment_html(self, rows, include_grade=False):
+        grade_th = "<th>Grade</th>" if include_grade else ""
+        tr_rows = []
+        for r in rows:
+            name, due, status = r[0], r[1], r[2]
+            grade_td = f"<td>{r[3]}</td>" if include_grade and len(r) > 3 else ""
+            mod_id = r[4] if len(r) > 4 else 99
+            tr_rows.append(
+                f'<tr><td>Week 1</td><td><a href="/mod/assign/view.php?id={mod_id}">{name}</a></td>'
+                f'<td>{due}</td><td>{status}</td>{grade_td}</tr>'
+            )
+        return (
+            f'<html><body><table><thead><tr><th>Week</th><th>Assignment name</th><th>Due date</th><th>Submission status</th>{grade_th}</tr></thead>'
+            f'<tbody>{"".join(tr_rows)}</tbody></table></body></html>'
+        )
+
+    def test_pending_assignments_classification_and_html_pipeline(self):
+        client = Mock()
+        rows = [
+            ("Tugas 1", "Tomorrow", "Submitted for grading", "100", 1),
+            ("Tugas 2", "Next Week", "Draft (not submitted)", "-", 2),
+            ("Tugas 3", "In 3 Days", "No submission", "-", 3),
+            ("Tugas 4", "Friday", "Belum dikumpulkan", "-", 4),
+            ("Tugas 5", "Yesterday", "Diserahkan untuk dinilai", "85", 5),
+            ("Tugas 6", "Saturday", "Reopened", "-", 6),
+        ]
+        client.get.return_value = SimpleNamespace(text=self._make_assignment_html(rows, include_grade=True))
+
+        assignments = activity.get_assignments(client, course_id=101)
+        self.assertEqual(len(assignments), 6)
+        self.assertEqual(assignments[0]["grade"], "100")
+        self.assertEqual(assignments[0]["status"], "Submitted for grading")
+
+        res = activity.get_pending_assignments(client, course_id=101)
+        self.assertEqual(res["scanned_courses"], 1)
+        self.assertEqual(res["errors"], [])
+        pending_names = [item["name"] for item in res["assignments"]]
+        self.assertEqual(pending_names, ["Tugas 2", "Tugas 3", "Tugas 4", "Tugas 6"])
+
+    def test_pending_assignments_all_courses_with_draft(self):
+        client = Mock()
+        courses_list = [
+            {"id": 10, "shortname": "CS1", "name": "Algoritma"},
+            {"id": 20, "shortname": "CS2", "name": "Basis Data"},
+        ]
+        html_cs1 = self._make_assignment_html([("Tugas Draft", "Sunday", "Draft (not submitted)", "-", 11)])
+        html_cs2 = self._make_assignment_html([("Tugas Selesai", "Monday", "Submitted for grading", "90", 22)], include_grade=True)
+        client.get.side_effect = [SimpleNamespace(text=html_cs1), SimpleNamespace(text=html_cs2)]
+
+        with patch("courses.list_courses", return_value=courses_list):
+            res = activity.get_pending_assignments(client, course_id=None)
+            self.assertEqual(res["scanned_courses"], 2)
+            self.assertEqual(res["errors"], [])
+            self.assertEqual(len(res["assignments"]), 1)
+            self.assertEqual(res["assignments"][0]["name"], "Tugas Draft")
+            self.assertEqual(res["assignments"][0]["course_id"], 10)
+            self.assertEqual(res["assignments"][0]["course_shortname"], "CS1")
+
+    def test_get_assignments_html_without_table_valid_vs_invalid(self):
+        client = Mock()
+        # Valid empty dengan teks Moodle standar
+        client.get.return_value = SimpleNamespace(text="<html><body><div class='box generalbox'>There are no assignments</div></body></html>")
+        self.assertEqual(activity.get_assignments(client, 10), [])
+
+        # Valid empty dengan alert Indonesian
+        client.get.return_value = SimpleNamespace(text="<html><body><div class='alert alert-info'>Tidak ada tugas</div></body></html>")
+        self.assertEqual(activity.get_assignments(client, 10), [])
+
+        # Invalid HTML tanpa tabel dan tanpa notifikasi kosong yang valid
+        client.get.return_value = SimpleNamespace(text="<html><body><h1>Error 500</h1></body></html>")
+        with self.assertRaises(ValueError):
+            activity.get_assignments(client, 10)
+
+    def test_pending_assignments_incomplete_scan_and_error_handling(self):
+        client = Mock()
+        courses_list = [
+            {"id": 10, "shortname": "CS1", "name": "Algoritma"},
+            {"id": 20, "shortname": "CS2", "name": "Basis Data"},
+        ]
+        html_valid = self._make_assignment_html([("Tugas 1", "Mon", "No submission", "-", 1)])
+        html_corrupt = "<html><body>Error page tanpa tabel</body></html>"
+        client.get.side_effect = [SimpleNamespace(text=html_valid), SimpleNamespace(text=html_corrupt)]
+
+        with patch("courses.list_courses", return_value=courses_list):
+            res = activity.get_pending_assignments(client, course_id=None)
+            self.assertEqual(res["scanned_courses"], 2)
+            self.assertEqual(len(res["errors"]), 1)
+            self.assertEqual(res["errors"][0]["course_id"], 20)
+            self.assertEqual(len(res["assignments"]), 1)
+            self.assertEqual(res["assignments"][0]["name"], "Tugas 1")
+
+        # Discovery kosong (0 course)
+        with patch("courses.list_courses", return_value=[]):
+            res = activity.get_pending_assignments(client, course_id=None)
+            self.assertEqual(res["scanned_courses"], 0)
+            self.assertEqual(res["assignments"], [])
+            self.assertEqual(res["errors"], [])
+
+    def test_cli_cmd_todo_output_and_error_reporting(self):
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+
+        # 1. Output dengan tugas pending
+        out = io.StringIO()
+        args = SimpleNamespace(course_id=None)
+        fake_result = {
+            "assignments": [{"name": "Tugas 1", "due": "Besok", "status": "Draft (not submitted)", "course_shortname": "CS1", "course_id": 10}],
+            "scanned_courses": 1,
+            "errors": [],
+        }
+        with patch("cli.get_pending_assignments", return_value=fake_result), redirect_stdout(out):
+            cli.cmd_todo(Mock(), args)
+        self.assertIn("Tugas 1", out.getvalue())
+        self.assertIn("Draft (not submitted)", out.getvalue())
+
+        # 2. Output 0 tugas selesai tanpa error
+        out = io.StringIO()
+        fake_result = {"assignments": [], "scanned_courses": 3, "errors": []}
+        with patch("cli.get_pending_assignments", return_value=fake_result), redirect_stdout(out):
+            cli.cmd_todo(Mock(), args)
+        self.assertIn("Semua tugas dari 3 mata kuliah sudah dikumpulkan!", out.getvalue())
+
+        # 3. Output 0 course terdeteksi
+        out = io.StringIO()
+        fake_result = {"assignments": [], "scanned_courses": 0, "errors": []}
+        with patch("cli.get_pending_assignments", return_value=fake_result), redirect_stdout(out):
+            cli.cmd_todo(Mock(), args)
+        self.assertIn("Tidak ada mata kuliah yang terdeteksi.", out.getvalue())
+        self.assertNotIn("Semua tugas", out.getvalue())
+
+        # 4. Output dengan error pemindaian
+        out = io.StringIO()
+        err_out = io.StringIO()
+        fake_result = {
+            "assignments": [],
+            "scanned_courses": 2,
+            "errors": [{"course_id": 99, "course_name": "Broken Course", "error": "Tabel tidak ditemukan"}],
+        }
+        with patch("cli.get_pending_assignments", return_value=fake_result), redirect_stdout(out), redirect_stderr(err_out):
+            cli.cmd_todo(Mock(), args)
+        self.assertIn("Peringatan: Gagal memindai", err_out.getvalue())
+        self.assertIn("1 matkul gagal", out.getvalue())
+        self.assertNotIn("Semua tugas", out.getvalue())
+
+    def test_mcp_get_pending_assignments_forwarding(self):
+        with patch.object(mcp, "_get_pending_assignments", return_value={"assignments": [], "scanned_courses": 0, "errors": []}) as mock_func:
+            # Tanpa argumen (default None)
+            res = mcp.get_pending_assignments()
+            mock_func.assert_called_with(mcp.client(), None)
+            self.assertEqual(res["assignments"], [])
+
+            # Dengan course_id
+            mcp.get_pending_assignments(101)
+            mock_func.assert_called_with(mcp.client(), 101)
+
+
+
+
 
 
 if __name__ == '__main__':

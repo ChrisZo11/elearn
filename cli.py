@@ -17,14 +17,14 @@ from pathlib import Path
 import requests
 
 import db
-from activity import get_assignments, get_deadlines, get_forums
+from activity import get_assignments, get_deadlines, get_forums, get_pending_assignments
 from client import get_client
 from courses import get_contents, list_courses
 from download import download_course, download_module
 from extract import extract_markdown
 from login import LoginError
 
-NEEDS_CLIENT = {"courses", "contents", "get", "sync", "deadlines", "assignments", "forums"}
+NEEDS_CLIENT = {"courses", "contents", "get", "sync", "deadlines", "assignments", "forums", "todo"}
 
 
 def cmd_courses(client, args):
@@ -87,6 +87,44 @@ def cmd_assignments(client, args):
         suffix = f"  (x{count})" if count > 1 else ""
         print(f"{due:<34} {status:<24} {name[:38]}{suffix}")
     print(f"\n{len(assignments)} tugas, {len(grouped)} unik")
+
+
+def cmd_todo(client, args):
+    result = get_pending_assignments(client, args.course_id)
+    pending = result["assignments"]
+    errors = result["errors"]
+    scanned = result["scanned_courses"]
+
+    if errors:
+        for err in errors:
+            c_info = f" (Course {err['course_id']}: {err['course_name']})" if err.get("course_name") else f" (Course {err['course_id']})"
+            print(f"Peringatan: Gagal memindai{c_info}: {err['error']}", file=sys.stderr)
+
+    if not pending:
+        if scanned == 0:
+            print("Tidak ada mata kuliah yang terdeteksi.")
+        elif errors:
+            print(f"Tidak ada tugas pending dari {scanned - len(errors)} matkul yang berhasil dipindai ({len(errors)} matkul gagal).")
+        else:
+            print(f"Semua tugas dari {scanned} mata kuliah sudah dikumpulkan! Tidak ada tugas pending.")
+        return
+
+    grouped = {}
+    for item in pending:
+        c_label = item.get("course_shortname") or (f"course-{item['course_id']}" if "course_id" in item else "")
+        key = (item["name"], item["due"], item["status"], c_label)
+        grouped.setdefault(key, 0)
+        grouped[key] += 1
+
+    for (name, due, status, c_label), count in grouped.items():
+        suffix = f"  (x{count})" if count > 1 else ""
+        c_prefix = f"{c_label:<14} " if c_label else ""
+        print(f"{due:<34} {c_prefix}{status:<24} {name[:34]}{suffix}")
+
+    status_suffix = f" ({len(errors)} matkul gagal dipindai)" if errors else ""
+    print(f"\nTotal: {len(pending)} tugas belum dikumpulkan ({len(grouped)} unik) dari {scanned} matkul{status_suffix}")
+
+
 
 
 def cmd_forums(client, args):
@@ -213,6 +251,7 @@ COMMANDS = {
     "get": cmd_get,
     "deadlines": cmd_deadlines,
     "assignments": cmd_assignments,
+    "todo": cmd_todo,
     "forums": cmd_forums,
     "sync": cmd_sync,
     "index": cmd_index,
@@ -243,6 +282,16 @@ def main():
 
     assignments = sub.add_parser("assignments", help="tugas satu matkul")
     assignments.add_argument("course_id", type=int)
+
+    todo = sub.add_parser("todo", help="daftar tugas yang belum dikumpulkan")
+    todo.add_argument(
+        "course_id",
+        type=int,
+        nargs="?",
+        default=None,
+        help="ID matkul (opsional, default: semua matkul)",
+    )
+
 
     forums = sub.add_parser("forums", help="diskusi forum satu matkul")
     forums.add_argument("course_id", type=int)
