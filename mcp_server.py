@@ -206,8 +206,8 @@ def get_assignments(course_id: int) -> list[dict]:
 
 @server.tool(structured_output=False)
 @safe_tool
-def get_pending_assignments(course_id: int | None = None) -> list[dict]:
-    """Daftar tugas yang belum dikumpulkan (pending): nama, due date, dan matkul."""
+def get_pending_assignments(course_id: int | None = None) -> dict:
+    """Daftar tugas yang belum dikumpulkan (pending), jumlah matkul dipindai, dan rincian error."""
     return _get_pending_assignments(client(), course_id)
 
 

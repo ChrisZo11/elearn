@@ -90,9 +90,23 @@ def cmd_assignments(client, args):
 
 
 def cmd_todo(client, args):
-    pending = get_pending_assignments(client, args.course_id)
+    result = get_pending_assignments(client, args.course_id)
+    pending = result["assignments"]
+    errors = result["errors"]
+    scanned = result["scanned_courses"]
+
+    if errors:
+        for err in errors:
+            c_info = f" (Course {err['course_id']}: {err['course_name']})" if err.get("course_name") else f" (Course {err['course_id']})"
+            print(f"Peringatan: Gagal memindai{c_info}: {err['error']}", file=sys.stderr)
+
     if not pending:
-        print("Semua tugas sudah dikumpulkan! Tidak ada tugas pending.")
+        if scanned == 0:
+            print("Tidak ada mata kuliah yang terdeteksi.")
+        elif errors:
+            print(f"Tidak ada tugas pending dari {scanned - len(errors)} matkul yang berhasil dipindai ({len(errors)} matkul gagal).")
+        else:
+            print(f"Semua tugas dari {scanned} mata kuliah sudah dikumpulkan! Tidak ada tugas pending.")
         return
 
     grouped = {}
@@ -106,7 +120,10 @@ def cmd_todo(client, args):
         suffix = f"  (x{count})" if count > 1 else ""
         c_prefix = f"{c_label:<14} " if c_label else ""
         print(f"{due:<34} {c_prefix}{status:<24} {name[:34]}{suffix}")
-    print(f"\nTotal: {len(pending)} tugas belum dikumpulkan ({len(grouped)} unik)")
+
+    status_suffix = f" ({len(errors)} matkul gagal dipindai)" if errors else ""
+    print(f"\nTotal: {len(pending)} tugas belum dikumpulkan ({len(grouped)} unik) dari {scanned} matkul{status_suffix}")
+
 
 
 
